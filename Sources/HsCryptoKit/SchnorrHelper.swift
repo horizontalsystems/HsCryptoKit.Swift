@@ -184,6 +184,96 @@ public enum SchnorrHelper {
         return Data(signature)
     }
 
+    public static func tweakedPrivateKey(privateKey: SecureBytes, publicKey: Data) throws -> SecureBytes {
+        guard privateKey.count == 32 else {
+            throw SchnorrError.privateKeyTweakError
+        }
+
+        // internal_key = lift_x(derived_key)
+        // hashTapTweak(bytes(P))
+        let internalKeyBytes: [UInt8] = try liftX(x: publicKey[1 ..< 33]).bytes
+        let tweakedHash = try hashTweak(data: Data(internalKeyBytes[1 ..< 33]), tag: "TapTweak")
+        let tweakBytes: [UInt8] = tweakedHash.bytes
+
+        // int(hashTapTweak(bytes(P)))G
+        var tweakedPublicKey = secp256k1_pubkey()
+        guard secp256k1_ec_seckey_verify(secp256k1.Context.raw, tweakBytes) == 1,
+              secp256k1_ec_pubkey_create(secp256k1.Context.raw, &tweakedPublicKey, tweakBytes) == 1
+        else {
+            throw SchnorrError.privateKeyTweakError
+        }
+
+        // P + int(hashTapTweak(bytes(P)))G
+        var internalKey = secp256k1_pubkey()
+        guard internalKeyBytes.withUnsafeBytes({ rawBytes -> Int32 in
+            guard let rawPointer = rawBytes.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            return secp256k1_ec_pubkey_parse(secp256k1.Context.raw, &internalKey, rawPointer, internalKeyBytes.count)
+        }) == 1 else {
+            throw SchnorrError.privateKeyTweakError
+        }
+
+        var outputKey = try Crypto.addEllipticCurvePoints(a: internalKey, b: tweakedPublicKey)
+        let tweaked = privateKey.withUnsafeBytes { SecureBytes(copying: $0) }
+
+        try tweaked.withUnsafeMutableBytes { tweakedBytes in
+            let tweakedPointer = tweakedBytes.baseAddress!.assumingMemoryBound(to: UInt8.self)
+
+            guard secp256k1_ec_seckey_tweak_add(secp256k1.Context.raw, tweakedPointer, tweakBytes) == 1,
+                  secp256k1_ec_seckey_verify(secp256k1.Context.raw, tweakedPointer) == 1
+            else {
+                throw SchnorrError.privateKeyTweakError
+            }
+
+            var _outputKey = secp256k1_pubkey()
+            guard secp256k1_ec_pubkey_create(secp256k1.Context.raw, &_outputKey, tweakedPointer) == 1 else {
+                throw SchnorrError.privateKeyTweakError
+            }
+
+            if secp256k1_ec_pubkey_cmp(secp256k1.Context.raw, &outputKey, &_outputKey) != 0 {
+                privateKey.withUnsafeBytes { tweakedBytes.copyMemory(from: $0) }
+
+                guard secp256k1_ec_seckey_negate(secp256k1.Context.raw, tweakedPointer) == 1,
+                      secp256k1_ec_seckey_tweak_add(secp256k1.Context.raw, tweakedPointer, tweakBytes) == 1,
+                      secp256k1_ec_seckey_verify(secp256k1.Context.raw, tweakedPointer) == 1
+                else {
+                    throw SchnorrError.privateKeyTweakError
+                }
+            }
+        }
+
+        return tweaked
+    }
+
+    public static func sign(data: Data, privateKey: SecureBytes, publicKey: Data) throws -> Data {
+        let tweakedPrivateKey = try tweakedPrivateKey(privateKey: privateKey, publicKey: publicKey)
+        var message: [UInt8] = data.bytes
+        var auxRand = [UInt8](repeating: 0, count: 32)
+
+        var keypair = secp256k1_keypair()
+        defer {
+            memset_s(&keypair, MemoryLayout<secp256k1_keypair>.size, 0, MemoryLayout<secp256k1_keypair>.size)
+        }
+
+        var signature = [UInt8](repeating: 0, count: 64)
+
+        let status = tweakedPrivateKey.withUnsafeBytes { tweakedBytes -> Int32 in
+            auxRand.withUnsafeMutableBytes { auxRandBytes -> Int32 in
+                var extraParams = secp256k1_schnorrsig_extraparams(magic: magic, noncefp: nil, ndata: auxRandBytes.baseAddress)
+
+                guard secp256k1_keypair_create(secp256k1.Context.raw, &keypair, tweakedBytes.baseAddress!.assumingMemoryBound(to: UInt8.self)) == 1 else {
+                    return 0
+                }
+                return secp256k1_schnorrsig_sign_custom(secp256k1.Context.raw, &signature, &message, message.count, &keypair, &extraParams)
+            }
+        }
+
+        guard status == 1 else {
+            throw SchnorrError.signError
+        }
+
+        return Data(signature)
+    }
+
     public enum SchnorrError: Error {
         case liftXError
         case privateKeyTweakError

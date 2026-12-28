@@ -30,6 +30,17 @@ final class EllipticCurveEncrypterSecp256k1 {
         return status == 1 ? signature : nil
     }
 
+    func sign(hash: Data, privateKey: UnsafeRawBufferPointer) -> secp256k1_ecdsa_recoverable_signature? {
+        precondition(hash.count == 32, "Hash must be 32 bytes size")
+        precondition(privateKey.count == 32, "PrivateKey must be 32 bytes size")
+        var signature = secp256k1_ecdsa_recoverable_signature()
+
+        let status = hash.withUnsafeBytes { hash -> Int32 in
+            secp256k1_ecdsa_sign_recoverable(context, &signature, hash.baseAddress!.assumingMemoryBound(to: UInt8.self), privateKey.baseAddress!.assumingMemoryBound(to: UInt8.self), nil, nil)
+        }
+        return status == 1 ? signature : nil
+    }
+
     /// Converts signature data structure to 65 bytes.
     ///
     /// - Parameter signature: signature data structure

@@ -1,4 +1,5 @@
 import BigInt
+import Crypto
 import Foundation
 import HsExtensions
 
@@ -23,6 +24,22 @@ public extension Crypto {
 
             let xSquared = (numerator * denominator.power(fieldPrime - BigUInt(2), modulus: fieldPrime)) % fieldPrime
             return hasSquareRoot(xSquared)
+        }
+
+        /// Public key of a 32-byte ed25519 private key (seed).
+        public static func publicKey(privateKey: SecureBytes) throws -> Data {
+            try signingKey(privateKey: privateKey).publicKey.rawRepresentation
+        }
+
+        /// Signs with a 32-byte ed25519 private key (seed).
+        public static func sign(data: Data, privateKey: SecureBytes) throws -> Data {
+            try signingKey(privateKey: privateKey).signature(for: data)
+        }
+
+        private static func signingKey(privateKey: SecureBytes) throws -> Curve25519.Signing.PrivateKey {
+            guard privateKey.count == 32 else { throw KeyError.invalidPrivateKey }
+
+            return try privateKey.withUnsafeBytes { try Curve25519.Signing.PrivateKey(rawRepresentation: $0) }
         }
     }
 }

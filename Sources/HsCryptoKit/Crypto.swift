@@ -192,6 +192,100 @@ public enum Crypto {
 }
 
 public extension Crypto {
+    enum KeyError: Error {
+        case invalidPrivateKey
+    }
+
+    static func hmacSha512(_ data: SecureBytes, key: SecureBytes) -> SecureBytes {
+        let output = SecureBytes(count: Int(CC_SHA512_DIGEST_LENGTH))
+
+        output.withUnsafeMutableBytes { outputBytes in
+            data.withUnsafeBytes { dataBytes in
+                key.withUnsafeBytes { keyBytes in
+                    CCHmac(CCHmacAlgorithm(kCCHmacAlgSHA512), keyBytes.baseAddress, keyBytes.count, dataBytes.baseAddress, dataBytes.count, outputBytes.baseAddress)
+                }
+            }
+        }
+
+        return output
+    }
+
+    static func deriveKey(password: SecureBytes, salt: SecureBytes, iterations: Int = 2048, keyLength: Int = 64) -> SecureBytes? {
+        let derivedKey = SecureBytes(count: keyLength)
+
+        let status = derivedKey.withUnsafeMutableBytes { derivedKeyBytes -> Int32 in
+            salt.withUnsafeBytes { saltBytes -> Int32 in
+                password.withUnsafeBytes { passwordBytes -> Int32 in
+                    CCKeyDerivationPBKDF(
+                        CCPBKDFAlgorithm(kCCPBKDF2),
+                        passwordBytes.baseAddress?.assumingMemoryBound(to: CChar.self), passwordBytes.count,
+                        saltBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), saltBytes.count,
+                        CCPBKDFAlgorithm(kCCPRFHmacAlgSHA512),
+                        UInt32(iterations),
+                        derivedKeyBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), keyLength
+                    )
+                }
+            }
+        }
+
+        return status == 0 ? derivedKey : nil
+    }
+
+    /// Public key of a 32-byte secp256k1 private key.
+    static func publicKey(privateKey: SecureBytes, compressed: Bool) throws -> Data {
+        guard privateKey.count == 32 else { throw KeyError.invalidPrivateKey }
+
+        var pubKeyPoint = secp256k1_pubkey()
+        let status = privateKey.withUnsafeBytes {
+            secp256k1_ec_pubkey_create(secp256k1.Context.raw, &pubKeyPoint, $0.baseAddress!.assumingMemoryBound(to: UInt8.self))
+        }
+        guard status == 1 else { throw KeyError.invalidPrivateKey }
+
+        return publicKey(pubKeyPoint, compressed: compressed)
+    }
+
+    static func sign(data: Data, privateKey: SecureBytes, compact: Bool = false) throws -> Data {
+        guard data.count == 32, privateKey.count == 32 else { throw SignError.signFailed }
+
+        let ctx = secp256k1.Context.raw
+
+        var signature = secp256k1_ecdsa_signature()
+        let status = data.withUnsafeBytes { ptr in
+            privateKey.withUnsafeBytes { secp256k1_ecdsa_sign(ctx, &signature, ptr.baseAddress!.assumingMemoryBound(to: UInt8.self), $0.baseAddress!.assumingMemoryBound(to: UInt8.self), nil, nil) }
+        }
+        guard status == 1 else { throw SignError.signFailed }
+
+        var normalizedsig = secp256k1_ecdsa_signature()
+        secp256k1_ecdsa_signature_normalize(ctx, &normalizedsig, &signature)
+
+        var length: size_t = compact ? 64 : 128
+        var der = Data(count: length)
+        guard der.withUnsafeMutableBytes({
+            if compact {
+                return secp256k1_ecdsa_signature_serialize_compact(ctx, $0.baseAddress!.assumingMemoryBound(to: UInt8.self), &normalizedsig)
+            } else {
+                return secp256k1_ecdsa_signature_serialize_der(ctx, $0.baseAddress!.assumingMemoryBound(to: UInt8.self), &length, &normalizedsig)
+            }
+        }) == Int32(1) else {
+            throw SignError.noEnoughSpace
+        }
+        der.count = length
+
+        return der
+    }
+
+    static func ellipticSign(_ hash: Data, privateKey: SecureBytes) throws -> Data {
+        guard hash.count == 32, privateKey.count == 32 else { throw SignError.signFailed }
+
+        let encrypter = EllipticCurveEncrypterSecp256k1()
+        guard var signatureInInternalFormat = privateKey.withUnsafeBytes({ encrypter.sign(hash: hash, privateKey: $0) }) else {
+            throw SignError.signFailed
+        }
+        return encrypter.export(signature: &signatureInInternalFormat)
+    }
+}
+
+public extension Crypto {
     static func sha256(_ data: Data) -> Data {
         Data(SHA256.hash(data: data))
     }
@@ -211,6 +305,10 @@ public extension Crypto {
     static func sha3(_ data: Data) -> Data {
         Sha3.keccak256(data)
     }
+}
+
+private func secp256k1Context() -> OpaquePointer {
+    secp256k1.Context.raw
 }
 
 enum SecpResult {
@@ -278,6 +376,31 @@ public enum DerivationCurve {
             return Data(rawVariable)
         case .ed25519:
             return childKey
+        }
+    }
+
+    public func applyParameters(parentPrivateKey: SecureBytes, childKey: SecureBytes) throws -> SecureBytes {
+        guard childKey.count == 32 else { throw DerivationError.invalidCombineTweak }
+
+        switch self {
+        case .secp256k1:
+            guard parentPrivateKey.count == 32 else { throw DerivationError.invalidCombineTweak }
+
+            let derivedKey = parentPrivateKey.withUnsafeBytes { SecureBytes(copying: $0) }
+            let status = derivedKey.withUnsafeMutableBytes { privateKeyBytes -> Int32 in
+                childKey.withUnsafeBytes { factorBytes -> Int32 in
+                    secp256k1_ec_seckey_tweak_add(
+                        secp256k1Context(),
+                        privateKeyBytes.baseAddress!.assumingMemoryBound(to: UInt8.self),
+                        factorBytes.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                    )
+                }
+            }
+            guard status == 1 else { throw DerivationError.invalidCombineTweak }
+
+            return derivedKey
+        case .ed25519:
+            return childKey.withUnsafeBytes { SecureBytes(copying: $0) }
         }
     }
 }
