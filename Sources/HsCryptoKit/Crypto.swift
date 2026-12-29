@@ -211,6 +211,10 @@ public extension Crypto {
     }
 
     static func deriveKey(password: SecureBytes, salt: SecureBytes, iterations: Int = 2048, keyLength: Int = 64) -> SecureBytes? {
+        guard iterations > 0, iterations <= Int(UInt32.max), keyLength > 0 else {
+            return nil
+        }
+
         let derivedKey = SecureBytes(count: keyLength)
 
         let status = derivedKey.withUnsafeMutableBytes { derivedKeyBytes -> Int32 in

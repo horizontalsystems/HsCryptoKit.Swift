@@ -112,6 +112,37 @@ final class SecureBytesTests: XCTestCase {
         XCTAssertLessThan(tweakedWithNegation, privateKeys.count)
     }
 
+    func testSchnorrSignRejectsForeignPublicKey() {
+        let foreignPublicKeys = privateKeys.dropFirst().map { HsCryptoKit.Crypto.publicKey(privateKey: $0, compressed: true) }
+
+        for publicKey in foreignPublicKeys {
+            XCTAssertThrowsError(try SchnorrHelper.tweakedPrivateKey(privateKey: secure(privateKeys[0]), publicKey: publicKey))
+            XCTAssertThrowsError(try SchnorrHelper.sign(data: messageHash, privateKey: secure(privateKeys[0]), publicKey: publicKey))
+        }
+    }
+
+    func testSchnorrSignWithPublicKeySlice() throws {
+        let privateKey = privateKeys[0]
+        let publicKey = HsCryptoKit.Crypto.publicKey(privateKey: privateKey, compressed: true)
+        let slice = (Data(repeating: 0xFF, count: 7) + publicKey).dropFirst(7)
+
+        XCTAssertNotEqual(slice.startIndex, 0)
+        XCTAssertEqual(
+            try SchnorrHelper.sign(data: messageHash, privateKey: secure(privateKey), publicKey: slice),
+            try SchnorrHelper.sign(data: messageHash, privateKey: privateKey, publicKey: publicKey)
+        )
+        XCTAssertThrowsError(try SchnorrHelper.sign(data: messageHash, privateKey: secure(privateKey), publicKey: publicKey.prefix(32)))
+    }
+
+    func testDeriveKeyRejectsInvalidParameters() {
+        let password = secure(Data("password".utf8))
+        let salt = secure(Data("salt".utf8))
+
+        XCTAssertNil(HsCryptoKit.Crypto.deriveKey(password: password, salt: salt, iterations: -1))
+        XCTAssertNil(HsCryptoKit.Crypto.deriveKey(password: password, salt: salt, iterations: 0))
+        XCTAssertNil(HsCryptoKit.Crypto.deriveKey(password: password, salt: salt, keyLength: -1))
+    }
+
     func testApplyParameters() throws {
         let parent = privateKeys[0]
         let child = privateKeys[1]

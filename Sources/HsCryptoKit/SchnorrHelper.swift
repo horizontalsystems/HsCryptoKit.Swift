@@ -185,13 +185,13 @@ public enum SchnorrHelper {
     }
 
     public static func tweakedPrivateKey(privateKey: SecureBytes, publicKey: Data) throws -> SecureBytes {
-        guard privateKey.count == 32 else {
+        guard privateKey.count == 32, publicKey.count >= 33 else {
             throw SchnorrError.privateKeyTweakError
         }
 
         // internal_key = lift_x(derived_key)
         // hashTapTweak(bytes(P))
-        let internalKeyBytes: [UInt8] = try liftX(x: publicKey[1 ..< 33]).bytes
+        let internalKeyBytes: [UInt8] = try liftX(x: Data(publicKey.dropFirst().prefix(32))).bytes
         let tweakedHash = try hashTweak(data: Data(internalKeyBytes[1 ..< 33]), tag: "TapTweak")
         let tweakBytes: [UInt8] = tweakedHash.bytes
 
@@ -235,6 +235,13 @@ public enum SchnorrHelper {
                 guard secp256k1_ec_seckey_negate(secp256k1.Context.raw, tweakedPointer) == 1,
                       secp256k1_ec_seckey_tweak_add(secp256k1.Context.raw, tweakedPointer, tweakBytes) == 1,
                       secp256k1_ec_seckey_verify(secp256k1.Context.raw, tweakedPointer) == 1
+                else {
+                    throw SchnorrError.privateKeyTweakError
+                }
+
+                // the public key does not belong to the private key
+                guard secp256k1_ec_pubkey_create(secp256k1.Context.raw, &_outputKey, tweakedPointer) == 1,
+                      secp256k1_ec_pubkey_cmp(secp256k1.Context.raw, &outputKey, &_outputKey) == 0
                 else {
                     throw SchnorrError.privateKeyTweakError
                 }
